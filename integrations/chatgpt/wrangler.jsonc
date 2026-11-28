@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "boekbalans-chatgpt",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-28",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  // Deployment is deliberately separate from the bookkeeping application's workflow.
+  // Set the origin, approved callback URI(s), and KV namespace before enabling.
+  "vars": {
+    "MCP_ENABLED": "false",
+    "MCP_ORIGIN": "",
+    "CHATGPT_REDIRECT_URIS": "[]"
+  },
+  "d1_databases": [{
+    "binding": "DB", "database_name": "boekbalans",
+    "database_id": "843c0649-44e1-4209-8cf2-3e3d0aeefce8"
+  }],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "REPLACE_WITH_DEDICATED_OAUTH_KV_ID" }]
+}
