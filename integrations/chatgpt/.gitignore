@@ -4,3 +4,4 @@ dist/
 .dev.vars*
 .env*
 .worker-test.mjs
+wrangler.deploy.generated.json

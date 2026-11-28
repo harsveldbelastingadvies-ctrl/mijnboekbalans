@@ -95,6 +95,25 @@ concurrentie, opslagconflicten en atomair terugrollen bij opslagfouten.
 
 ## Publicatie — pas na review en expliciete activering
 
+### Via de bestaande GitHub-publicatietoegang
+
+`Publish BoekBalans ChatGPT connector` gebruikt uitsluitend de al voor BoekBalans
+ingestelde Actions-secrets `CLOUDFLARE_API_TOKEN` en `CLOUDFLARE_ACCOUNT_ID`.
+De eigenaar heeft de eerste publicatie expliciet toegestaan. Een gewone source-push
+publiceert niets: op de voorbereidingsbranch is de exacte commitmelding
+`Deploy reviewed BoekBalans ChatGPT connector` vereist, of later een handmatig
+gestarte workflow. De bestaande webapp-publicatie blijft een afzonderlijke workflow.
+
+`deploy.mjs` controleert eerst de bestaande database en account-subdomain via metadata,
+weigert een gelijknamige Worker zonder eigen beheermarkering, en maakt een eigen
+OAuth-KV-namespace aan als die ontbreekt. Er worden geen financiële records opgevraagd.
+De Worker wordt eerst uitgeschakeld gepubliceerd, daarna geactiveerd en publiek op
+401/discovery/PKCE gecontroleerd. Een mislukte activeringscontrole schakelt hem weer uit.
+De werkelijke server-URL komt in het Actions-resultaat. Ontbrekende rechten worden
+zichtbaar gemeld; de workflow verruimt zelf geen API-tokenrechten.
+
+### Handmatige inrichting
+
 1. Gebruik hetzelfde Cloudflare-account als de bestaande BoekBalans-database. Bevestig de
    bestaande `DB`-binding uit de hoofdconfiguratie. Maak geen vervangende database aan.
 2. Maak een afzonderlijke KV-namespace voor OAuth. Vul het teruggegeven ID in bij `OAUTH_KV`:
