@@ -13,10 +13,14 @@ const sessionName = "__Host-bb-session", csrfName = "__Host-bb-csrf";
 const cookie = (request: Request, name: string) => request.headers.get("Cookie")?.split(";").map(v => v.trim()).find(v => v.startsWith(name + "="))?.slice(name.length + 1) ?? "";
 const setCookie = (headers: Headers, name: string, value: string, seconds: number) => headers.append("Set-Cookie", `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${seconds}`);
 const money = (v: number) => new Intl.NumberFormat("nl-NL", { style: "currency", currency: "EUR" }).format(v);
-export function page(body: string, headers = new Headers(), status = 200) {
+export function page(body: string, headers = new Headers(), status = 200, oauthReturn = false) {
   headers.set("Content-Type", "text/html; charset=utf-8"); headers.set("Cache-Control", "no-store");
-  headers.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
-  headers.set("X-Frame-Options", "DENY"); headers.set("Referrer-Policy", "no-referrer"); headers.set("X-Content-Type-Options", "nosniff");
+  // Only consent pages may follow their form response back to ChatGPT. The exact
+  // callback remains checked by allowedRedirect; no external form target is supplied by a user.
+  headers.set("Content-Security-Policy", `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'${oauthReturn ? ' https://chatgpt.com' : ''}; frame-ancestors 'none'; base-uri 'none'`);
+  // Form navigation under no-referrer sends Origin: null, breaking same-origin CSRF checks.
+  // same-origin preserves the form's Origin and suppresses referrers to external sites.
+  headers.set("X-Frame-Options", "DENY"); headers.set("Referrer-Policy", "same-origin"); headers.set("X-Content-Type-Options", "nosniff");
   return new Response(`<!doctype html><html lang="nl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BoekBalans · ChatGPT</title><style>body{font:16px system-ui;background:#f5f7f7;color:#183638;margin:0;padding:32px}main{max-width:1050px;margin:auto;background:white;padding:32px;border-radius:16px}h1{font-size:28px}label{display:block;margin:16px 0}input,button{font:inherit;padding:10px}input[type=checkbox]{margin-right:8px}button{background:#1a5658;color:white;border:0;border-radius:6px;margin-right:12px;cursor:pointer}td,th{text-align:left;padding:12px;border-bottom:1px solid #ddd}table{border-collapse:collapse;width:100%}.scroll{overflow:auto}.notice{background:#f4edda;padding:16px}small{color:#536667}a{color:#1a5658}</style><main><small>BOEKBALANS · CHATGPT-KOPPELING</small>${body}</main></html>`, { status, headers });
 }
 export function allowedRedirect(env: Env, value: string) {
@@ -61,7 +65,7 @@ async function consentPage(env: Env, auth: AuthRequest, store: Workspace, logged
   const fields = loggedIn
     ? `<h2>Welke administraties mogen worden benaderd?</h2>${store.administrations.map(a => `<label><input type="checkbox" name="administrationId" value="${escapeHtml(a.id)}">${escapeHtml(a.name)} · ${a.fiscalYear}</label>`).join("")}<p>Lezen omvat boekingen, debiteuren en documentnamen van de gekozen administraties.</p><input type="hidden" name="scope" value="${READ}"><label><input type="checkbox" name="scope" value="${DRAFT}" checked>Conceptverkoopfacturen klaarzetten. Boeken kan uitsluitend na jouw controle op een apart scherm.</label>${auth.scope.includes("offline_access") ? '<input type="hidden" name="scope" value="offline_access"><p>De verbinding mag actief blijven tot je haar intrekt of zij verloopt.</p>' : ""}<button name="decision" value="approve">Koppeling toestaan</button>`
     : '<label>Pincode van je BoekBalans-werkruimte <input name="pin" type="password" inputmode="numeric" autocomplete="current-password" required minlength="4" maxlength="12"></label><button name="decision" value="login">Verder</button>';
-  return page(`<h1>BoekBalans verbinden</h1><p>Aanvrager: <strong>${escapeHtml(details.clientName)}</strong>. De naam van een geregistreerde app is geen bewijs van identiteit.</p><p>Je geeft toegang aan de toepassing op <strong>${escapeHtml(details.redirectHost)}</strong>.</p><form method="post" action="/authorize"><input type="hidden" name="handle" value="${escapeHtml(consent.handle)}">${fields}<button name="decision" value="deny" formnovalidate>Annuleren</button></form>`, headers);
+  return page(`<h1>BoekBalans verbinden</h1><p>Aanvrager: <strong>${escapeHtml(details.clientName)}</strong>. De naam van een geregistreerde app is geen bewijs van identiteit.</p><p>Je geeft toegang aan de toepassing op <strong>${escapeHtml(details.redirectHost)}</strong>.</p><form method="post" action="/authorize"><input type="hidden" name="handle" value="${escapeHtml(consent.handle)}">${fields}<button name="decision" value="deny" formnovalidate>Annuleren</button></form>`, headers, 200, true);
 }
 async function authorize(request: Request, env: Env) {
   const store = await readStore(env.DB), sess = await session(request, env, store);

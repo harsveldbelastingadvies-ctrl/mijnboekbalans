@@ -68,6 +68,9 @@ export async function publish({env=process.env,request=fetch,read=readFile,write
       const resource=await(await verify('/.well-known/oauth-protected-resource/mcp',200)).json();
       const auth=await(await verify('/.well-known/oauth-authorization-server',200)).json();
       if(resource.resource!==origin+'/mcp' || resource.authorization_servers?.[0]!==origin || auth.issuer!==origin || !auth.code_challenge_methods_supported?.includes('S256'))throw new Error('De OAuth-discoverycontrole is niet geslaagd.');
+      const login=await verify('/login',200);
+      if(login.headers.get('Referrer-Policy')!=='same-origin' || !(await login.text()).includes('Werkruimte ontgrendelen'))throw new Error('De controle van het browseraanmeldformulier is niet geslaagd.');
+      log('BROWSER_LOGIN_FORM=verified; Referrer-Policy=same-origin');
       log('MCP_ENDPOINT='+origin+'/mcp');log('MCP_MANAGE='+origin+'/manage');
       const summary=`## BoekBalans ChatGPT\n\nServer: ${origin}/mcp\n\nOAuth-discovery en blokkade zonder token gecontroleerd. Er zijn geen klantgegevens opgevraagd.\n`;
       if(env.GITHUB_STEP_SUMMARY)await write(env.GITHUB_STEP_SUMMARY,summary,{flag:'a'});

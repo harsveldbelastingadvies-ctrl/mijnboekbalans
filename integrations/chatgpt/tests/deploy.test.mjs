@@ -17,6 +17,7 @@ function harness(overrides={}) {
     if(url===origin+'/mcp')return new Response('',{status:generated.vars.MCP_ENABLED==='true'?401:503,headers:{'WWW-Authenticate':`Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`}});
     if(url.endsWith('/.well-known/oauth-protected-resource/mcp'))return Response.json({resource:origin+'/mcp',authorization_servers:[origin]});
     if(url.endsWith('/.well-known/oauth-authorization-server'))return Response.json({issuer:overrides.badDiscovery?'wrong':origin,code_challenge_methods_supported:['S256']});
+    if(url===origin+'/login')return new Response('Werkruimte ontgrendelen',{headers:{'Referrer-Policy':overrides.badLogin?'no-referrer':'same-origin'}});
     throw new Error('unexpected request');
   };
   return {deployed,requests,logs,options:{env:{CLOUDFLARE_ACCOUNT_ID:'fake-account',CLOUDFLARE_API_TOKEN:'synthetic-token'},request,read:async()=>JSON.stringify(config),write:async(_,v)=>{generated=JSON.parse(v);},remove:async()=>{},run:()=>{deployed.push(structuredClone(generated));return{status:0};},log:v=>logs.push(v)}};
@@ -34,6 +35,8 @@ test('unexpected worker, wrong database and insufficient KV permission stop befo
   }
 });
 test('failed activation verification redeploys disabled before reporting failure',async()=>{
-  const h=harness({badDiscovery:true});await assert.rejects(()=>publish(h.options),/uitgeschakeld/);
-  assert.deepEqual(h.deployed.map(c=>c.vars.MCP_ENABLED),['false','true','false']);
+  for(const changes of [{badDiscovery:true},{badLogin:true}]) {
+    const h=harness(changes);await assert.rejects(()=>publish(h.options),/uitgeschakeld/);
+    assert.deepEqual(h.deployed.map(c=>c.vars.MCP_ENABLED),['false','true','false']);
+  }
 });

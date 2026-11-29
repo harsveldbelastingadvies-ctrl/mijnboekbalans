@@ -19,12 +19,16 @@ test('real Worker: OAuth consent, scoped MCP, human review, persisted booking, r
     {id:'other',name:'Niet toegestaan',fiscalYear:2026,entries:[],contacts:[]} ]};
   await db.prepare("INSERT INTO workspace_store VALUES ('main',?,?)").bind(JSON.stringify(store),store.updatedAt).run();
   const cookies=new Map();
+  let documentReferrerPolicy='strict-origin-when-cross-origin';
   const fetch=async(path,options={})=>{
     const headers=new Headers(options.headers);
     if(cookies.size)headers.set('Cookie',[...cookies].map(([k,v])=>k+'='+v).join('; '));
-    if(options.method==='POST' && options.browser)headers.set('Origin',origin);
+    // HTML form navigation follows Fetch §3.2: no-referrer produces Origin: null.
+    // A raw fetch() with the Origin forced to our host hid this browser failure.
+    if(options.method==='POST' && options.browser && !headers.has('Origin'))headers.set('Origin',documentReferrerPolicy==='no-referrer'?'null':origin);
     const r=await mf.dispatchFetch(origin+path,{...options,headers,redirect:'manual'});
     for(const c of r.headers.getSetCookie()){ const [kv]=c.split(';'); const pos=kv.indexOf('=');cookies.set(kv.slice(0,pos),kv.slice(pos+1)); }
+    if(r.headers.get('Content-Type')?.includes('text/html'))documentReferrerPolicy=r.headers.get('Referrer-Policy')??'strict-origin-when-cross-origin';
     return r;
   };
   const form=(values)=>new URLSearchParams(values);
@@ -39,9 +43,21 @@ test('real Worker: OAuth consent, scoped MCP, human review, persisted booking, r
   const verifier=randomBytes(32).toString('base64url'),challenge=createHash('sha256').update(verifier).digest('base64url');
   const params=form({client_id:client.client_id,redirect_uri:callback,response_type:'code',scope:`${READ} ${DRAFT} offline_access`,state:'test-state',code_challenge:challenge,code_challenge_method:'S256',resource:origin+'/mcp'});
   let response=await fetch('/authorize?'+params); assert.equal(response.status,200);let html=await response.text();
+  assert.equal(response.headers.get('Referrer-Policy'),'same-origin');
   assert.match(html,/type="password"/); assert.doesNotMatch(html,/Niet toegestaan/); // no client names before signing in
+  const loginHandle=hidden(html,'handle');
+  for(const path of ['/authorize','/login','/review','/manage']) for(const value of ['null','https://attacker.example']) {
+    const rejected=await fetch(path,{method:'POST',headers:{Origin:value},body:form({handle:loginHandle,decision:'login'})});
+    assert.equal(rejected.status,403);assert.match(await rejected.text(),/Aanmelding opnieuw openen/);
+    assert.equal(rejected.headers.get('Cache-Control'),'no-store');
+  }
+  response=await fetch('/authorize',{method:'POST',body:form({handle:loginHandle,decision:'login'})});assert.equal(response.status,400);
+  assert.equal((await db.prepare('SELECT count(*) n FROM mcp_login_attempts').first()).n,0);
+  assert.equal(documentReferrerPolicy,'same-origin');
   response=await fetch('/authorize',{method:'POST',browser:true,body:form({handle:hidden(html,'handle'),pin:'518624',decision:'login'})});
   assert.equal(response.status,200);html=await response.text();assert.match(html,/Welke administraties/);
+  assert.equal(response.headers.get('Referrer-Policy'),'same-origin');
+  assert.match(response.headers.get('Content-Security-Policy'),/form-action 'self' https:\/\/chatgpt\.com;/);
   response=await fetch('/authorize',{method:'POST',browser:true,body:form([['handle',hidden(html,'handle')],['decision','approve'],['administrationId','client'],['scope',READ],['scope',DRAFT],['scope','offline_access']])});
   assert.equal(response.status,303);const redirect=new URL(response.headers.get('Location'));assert.equal(redirect.origin,'https://chatgpt.com');assert.equal(redirect.searchParams.get('state'),'test-state');
   response=await fetch('/oauth/token',{method:'POST',body:form({grant_type:'authorization_code',client_id:client.client_id,redirect_uri:callback,code:redirect.searchParams.get('code'),code_verifier:verifier,resource:origin+'/mcp'})});
@@ -59,6 +75,7 @@ test('real Worker: OAuth consent, scoped MCP, human review, persisted booking, r
   assert.equal(JSON.parse((await db.prepare("SELECT data FROM workspace_store").first()).data).administrations[0].entries.length,0);
   const review=new URL(batch.reviewUrl);response=await fetch(review.pathname+review.search);assert.equal(response.status,200);html=await response.text();assert.doesNotMatch(html,/<img src=x/);assert.match(html,/&#60;img/);
   assert.equal(response.headers.get('X-Frame-Options'),'DENY');assert.match(response.headers.get('Content-Security-Policy'),/frame-ancestors 'none'/);
+  assert.match(response.headers.get('Content-Security-Policy'),/form-action 'self';/);
   const approval={csrf:hidden(html,'csrf'),digest:hidden(html,'digest'),revision:hidden(html,'revision'),confirmed:'yes'};
   response=await fetch(review.pathname+review.search,{method:'POST',browser:true,body:form({...approval,csrf:'wrong'})});assert.equal(response.status,400);
   response=await fetch(review.pathname+review.search,{method:'POST',browser:true,body:form({...approval,confirmed:''})});assert.equal(response.status,400);

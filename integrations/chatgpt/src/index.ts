@@ -1,7 +1,7 @@
 import OAuthProvider, { type OAuthResourceContext } from "@cloudflare/workers-oauth-provider";
 import { READ, scopes, type GrantProps } from "./model.ts";
 import { mcpHandler } from "./mcp.ts";
-import { allowedRedirect, browserHandler, type Env } from "./web.ts";
+import { allowedRedirect, browserHandler, page, type Env } from "./web.ts";
 import { ensureSchema } from "./store.ts";
 
 export function configured(env: Env) {
@@ -33,7 +33,10 @@ const worker = {
     const url = new URL(request.url);
     if (url.origin !== env.MCP_ORIGIN) return new Response(null, { status: 421 });
     const origin = request.headers.get("Origin");
-    if (origin && ![env.MCP_ORIGIN, "https://chatgpt.com"].includes(origin)) return new Response(null, { status: 403 });
+    if (origin && ![env.MCP_ORIGIN, "https://chatgpt.com"].includes(origin)) {
+      if (["/authorize", "/login", "/review", "/manage"].includes(url.pathname)) return page("<h1>Aanmelding opnieuw openen</h1><p>Dit formulier kon niet veilig worden gecontroleerd. Sluit dit venster en start de verbinding opnieuw vanuit ChatGPT.</p>", new Headers(), 403);
+      return new Response(null, { status: 403 });
+    }
     try { await ensureSchema(env.DB); return await provider(env).fetch(request, env, ctx); }
     catch { return new Response("De koppeling is tijdelijk niet beschikbaar.", { status: 503, headers: { "Cache-Control": "no-store" } }); }
   },
