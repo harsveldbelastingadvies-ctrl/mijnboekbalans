@@ -4,9 +4,13 @@ Een afzonderlijke Cloudflare Worker verbindt ChatGPT met de bestaande BoekBalans
 De gewone webapp hoeft hiervoor niet te worden vervangen. Deze map heeft eigen dependencies,
 een eigen lockfile, tests en build. Publicatie van de BoekBalans-webapp publiceert deze Worker niet.
 
-**Status:** implementatie en lokale integratietest gereed; niet geactiveerd, niet op de
-productiedatabase getest en nog niet in een echte ChatGPT-werkruimte aangesloten.
-`MCP_ENABLED` staat standaard op `false`. Zonder geldige configuratie antwoordt de server 503.
+**Status:** afzonderlijke Worker gepubliceerd en geactiveerd op 29 november 2026.
+Server: `https://boekbalans-chatgpt.green-butterfly-0d3d.workers.dev/mcp`.
+Zonder token antwoordt de productie-server 401; OAuth-discovery en PKCE S256 zijn
+publiek gecontroleerd. Er zijn hierbij geen klantgegevens opgevraagd of boekingen gemaakt.
+Aansluiten in de echte ChatGPT-werkruimte en een door de eigenaar gecontroleerde
+functionele test staan nog open. De bronconfiguratie blijft standaard uitgeschakeld;
+publicatie gebruikt de gecontroleerde, gegenereerde productieconfiguratie.
 
 ## Wat deze versie doet
 
