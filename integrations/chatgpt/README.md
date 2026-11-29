@@ -98,7 +98,13 @@ concurrentie, opslagconflicten en atomair terugrollen bij opslagfouten.
 ### Via de bestaande GitHub-publicatietoegang
 
 `Publish BoekBalans ChatGPT connector` gebruikt uitsluitend de al voor BoekBalans
-ingestelde Actions-secrets `CLOUDFLARE_API_TOKEN` en `CLOUDFLARE_ACCOUNT_ID`.
+ingestelde account-ID via `CLOUDFLARE_ACCOUNT_ID` en een eigen Actions-secret
+`BOEKBALANS_MCP_CLOUDFLARE_API_TOKEN`. De bestaande webapp-secret
+`CLOUDFLARE_API_TOKEN` wordt niet vervangen of voor deze connector gebruikt.
+De connector-token moet beperkt zijn tot het bestaande BoekBalans-account, met
+Workers Scripts Edit, Workers KV Storage Edit, D1 Read en Account Settings Read.
+Maak de token in Cloudflare en bewaar de geheime waarde rechtstreeks als Actions-secret;
+deel hem niet in chat, screenshots of repository-bestanden.
 De eigenaar heeft de eerste publicatie expliciet toegestaan. Een gewone source-push
 publiceert niets: op de voorbereidingsbranch is de exacte commitmelding
 `Deploy reviewed BoekBalans ChatGPT connector` vereist, of later een handmatig
