@@ -1,0 +1,42 @@
+name: Publish BoekBalans ChatGPT connector
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/boekbalans-chatgpt-connector']
+    paths:
+      - '.github/workflows/deploy-chatgpt-connector.yml'
+      - 'integrations/chatgpt/deploy.mjs'
+permissions:
+  contents: read
+concurrency:
+  group: boekbalans-chatgpt-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    # First publication is explicitly authorized in the conversation. Ordinary source pushes
+    # never deploy: the exact release message or a manual workflow dispatch is required.
+    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Deploy reviewed BoekBalans ChatGPT connector'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/chatgpt
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: integrations/chatgpt/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+      - name: Publish and verify the separate connector
+        run: node deploy.mjs
+        env:
+          # Dedicated connector credential; the web app keeps its existing publication secret.
+          CLOUDFLARE_API_TOKEN: ${{ secrets.BOEKBALANS_MCP_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
