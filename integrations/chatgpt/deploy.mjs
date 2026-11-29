@@ -21,6 +21,7 @@ export async function publish({env=process.env,request=fetch,read=readFile,write
     if(!response.ok || data.success===false)throw new Error(`Cloudflare weigert ${options.method??'GET'} ${path} (HTTP ${response.status}). Controleer de bestaande publicatierechten.`);
     return data;
   }
+  // Requires D1 Read on the deployment token for the metadata preflight.
   // Read metadata only. Never create/replace a bookkeeping database or query client records.
   const database=(await api(`/d1/database/${encodeURIComponent(config.d1_databases[0].database_id)}`)).result;
   if(database.uuid!==config.d1_databases[0].database_id || database.name!==config.d1_databases[0].database_name)throw new Error('De bestaande BoekBalans-database kon niet worden bevestigd.');
