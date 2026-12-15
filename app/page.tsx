@@ -5984,7 +5984,7 @@ function taxRows(admin: Administration) {
     const paid = totals.get(key) ?? 0;
     const target = admin.vatTargets?.[key];
     const left = target == null ? null : Math.round(target * 100) - paid;
-    const status = left === null ? "Aangiftebedrag invullen" : left === 0 ?
+    const status = target == null || left === null ? "Aangiftebedrag invullen" : left === 0 ?
       (target === 0 ? "Geen saldo" : target < 0 ? "Ontvangen" : "Betaald") :
       (left > 0 ? "Te betalen " : "Te ontvangen ") + money.format(Math.abs(left) / 100);
     return { key, paid, status };
