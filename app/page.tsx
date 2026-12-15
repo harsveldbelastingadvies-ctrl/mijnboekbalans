@@ -80,6 +80,8 @@ type PeriodKey = "year" | "q1" | "q2" | "q3" | "q4";
 type WorkspaceState = "checking" | "setup" | "locked" | "unlocked";
 
 type Entry = AccountingEntryFields & {
+  transferKind?: TransferKind;
+  transferOriginal?: Entry;
   issuedInvoiceId?: string;
   bankPayments?: Array<{ transactionId: string; date: string; amount: number; vatAmount: number }>;
   bankPaymentIds?: string[];
@@ -1842,7 +1844,7 @@ function buildPdfReport(
   } else {
     addEntryHeader();
     entries.forEach((entry) => {
-      const kind = entry.type === "income" ? "Inkomsten" : "Uitgaven";
+      const kind = entry.transferKind ? (entry.type === "income" ? "Balans bij" : "Balans af") : entry.type === "income" ? "Inkomsten" : "Uitgaven";
       ensureSpace(28);
       if (y > 750 || y < 74) addEntryHeader();
       text(truncate(entry.relation, 18), 50, y, 8.5);
@@ -2095,7 +2097,7 @@ function buildEntriesPdf(admin: Administration, entries: Entry[], periodLabel: s
     rows: entries.map(entry => [
       formatDutchDate(entry.date), entry.invoiceNumber || "-", entry.relation,
       [entry.description, `Btw-tarief: ${entry.vatRate}%`, formatEntryProcessing(entry)].filter(Boolean).join("\n"),
-      `${entry.type === "income" ? "Inkomsten" : "Uitgaven"}\n${entry.category}`,
+      `${entry.transferKind ? (entry.type === "income" ? "Balans bij" : "Balans af") : entry.type === "income" ? "Inkomsten" : "Uitgaven"}\n${entry.category}`,
       entry.status === "paid" ? `Betaald${entry.paidDate ? `\n${formatDutchDate(entry.paidDate)}` : ""}` : "Open",
       money.format(entry.amount), money.format(invoicedVat(entry)),
     ]),
@@ -2512,7 +2514,7 @@ export default function Home() {
       entry.amount >= 450 &&
       !entry.depreciationYears,
   );
-  const zeroVatEntries = filteredEntries.filter((entry) => entry.vatRate === 0 && !entry.salesVat);
+  const zeroVatEntries = operatingEntries(filteredEntries).filter((entry) => entry.vatRate === 0 && !entry.salesVat);
   const unknownRelationEntries = filteredEntries.filter(
     (entry) => !entry.relation.trim() || entry.relation === "Onbekende relatie",
   );
@@ -3581,6 +3583,13 @@ export default function Home() {
   };
 
   const editEntry = (entry: Entry) => {
+    if (entry.transferKind) {
+      const previous = entry.transferOriginal;
+      if (previous && window.confirm("Oorspronkelijke boeking inclusief eventuele btw herstellen?")) {
+        updateActive({ ...active, entries: active.entries.map(item => item.id === entry.id ? previous : item) });
+      }
+      return;
+    }
     if (entry.issuedInvoiceId) { setTab("salesInvoices"); setSaveStatus("Deze boeking hoort bij een definitieve verkoopfactuur en kan niet worden gewijzigd."); return; }
     if (entry.payrollDeclarationId) { setTab("payrollTax"); return; }
     if (entry.balanceOnly && entry.rcDga) { setTab("rc"); return; }
@@ -4574,6 +4583,14 @@ export default function Home() {
 <div className="invoice-editor-actions"><p>{active.name} · boekjaar {active.fiscalYear}</p><button className="primary-button" type="submit">{editingEntryId ? "Wijziging opslaan" : entryForm.type === "income" ? "Verkoopfactuur opslaan" : "Inkoopfactuur opslaan"}</button></div>
 </form></section>
 
+              <TransferPanel key={JSON.stringify([active.id, active.fiscalYear, period])} entries={filteredEntries} year={active.fiscalYear}
+                onSave={transfer => {
+                  if (editingEntryId === transfer.id) cancelEditEntry();
+                  updateActive({ ...active, entries: transfer.transferOriginal
+                    ? active.entries.map(item => item.id === transfer.id ? transfer : item)
+                    : [transfer, ...active.entries] });
+                  setSaveStatus("Balanspost verwerkt in " + active.name + " op " + formatDutchDate(transfer.date));
+                }} />
               <EntryTable
                 entries={filteredEntries}
                 onDocument={(id) => downloadAdministrationDocument(workspacePin, active.id, id).catch((error) => setSaveStatus(error.message))}
@@ -5935,6 +5952,81 @@ function CompactEntries({ entries }: { entries: Entry[] }) {
   );
 }
 
+type TransferKind = "internal" | "intercompany";
+
+function transferable(e: Entry) {
+  return !e.balanceOnly && !e.issuedInvoiceId && !e.salaryRecordId && !e.payrollDeclarationId &&
+    !e.payrollSettlement && !e.rcDga && !e.bankPayments?.length && !e.bankPaymentIds?.length &&
+    !e.invoiceNumber?.trim() && !e.depreciationYears && e.category !== loanCategory &&
+    !e.wkrType && !e.purchaseVat && !e.salesVat && e.amount > 0;
+}
+
+function balanceTransfer(kind: TransferKind, account: string, data: Pick<Entry, "id" | "date" | "type" | "amount" | "description">, original?: Entry): Entry {
+  if (original && !transferable(original)) throw new Error("Deze boeking heeft een aparte verwerking.");
+  if (!account.trim() || !Number.isFinite(data.amount) || data.amount <= 0) throw new Error("Controleer tegenrekening en bedrag.");
+  return {
+    id: data.id, date: data.date, paidDate: original?.paidDate || data.date,
+    relation: account.trim(), type: data.type, amount: data.amount, description: data.description,
+    category: kind === "internal" ? "Kruisposten" : "Rekening-courant groepsmaatschappij",
+    status: "paid", balanceOnly: true, vatRate: 0, documentId: original?.documentId,
+    transferKind: kind, transferOriginal: original,
+  };
+}
+
+function TransferPanel({ entries, year, onSave }: {
+  entries: Entry[]; year: number; onSave: (entry: Entry) => void;
+}) {
+  const [selected, setSelected] = useState("");
+  const [kind, setKind] = useState<TransferKind>("internal");
+  const [error, setError] = useState("");
+  const candidates = entries.filter(transferable);
+  const original = candidates.find(e => e.id === selected);
+  const internal = kind === "internal";
+  const net = entries.reduce((sum, e) => e.transferKind === "internal" ? sum + (e.type === "expense" ? e.amount : -e.amount) : sum, 0);
+  return <details className="panel">
+    <summary className="cursor-pointer font-semibold">Kruispost of rekening-courant boeken</summary>
+    <p className="my-3">Kruisposten in deze periode (af − bij) · {money.format(roundCents(net))}</p>
+    <form className="grid gap-3 md:grid-cols-2" onSubmit={event => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const fields = new FormData(form);
+      const read = (key: string) => String(fields.get(key) ?? "").trim();
+      const date = original?.date || read("date");
+      const amount = original ? roundCents(getEntryTotalInclVat(original)) : parseAmountInput(read("amount"));
+      if ((selected && !original) || !date.startsWith(year + "-") || !amount || !Number.isFinite(amount) || amount <= 0 || roundCents(amount) !== amount || !read("account")) {
+        setError("Controleer de boeking, het boekjaar, de tegenrekening en het positieve bedrag met maximaal twee decimalen.");
+        return;
+      }
+      if (original && !window.confirm("Deze boeking wordt betaald gemarkeerd. Het volledige bedrag van " + money.format(amount) + " verhuist naar de balans. Eerdere omzet, kosten en btw van deze regel vervallen. Doorgaan?")) return;
+      onSave(balanceTransfer(kind, read("account"), {
+        id: original?.id || uid(), date, amount,
+        type: original?.type || (read("direction") === "income" ? "income" : "expense"),
+        description: original?.description || read("description") || "Overboeking",
+      }, original));
+      form.reset(); setSelected(""); setKind("internal"); setError("");
+    }}>
+      <Field label="Boeking"><select className="input" value={selected} onChange={e => setSelected(e.target.value)}>
+        <option value="">Nieuwe overboeking</option>
+        {candidates.map(e => <option key={e.id} value={e.id}>{formatDutchDate(e.date)} · {e.type === "income" ? "Bij" : "Af"} {money.format(getEntryTotalInclVat(e))} · {e.relation} · {e.description}</option>)}
+      </select></Field>
+      <Field label="Verwerking"><select className="input" value={kind} onChange={e => setKind(e.target.value === "internal" ? "internal" : "intercompany")}>
+        <option value="internal">Kruispost · eigen rekeningen</option>
+        <option value="intercompany">Rekening-courant · andere bv</option>
+      </select></Field>
+      <p className="md:col-span-2">{internal ? "Boek de afschrijving en de ontvangst apart. Bij gelijke bedragen binnen dezelfde periode is het verschil nul." : "Alleen voor een voorschot of aflossing in rekening-courant. Boek de tegenpost afzonderlijk in de andere bv. Koppel een factuurbetaling aan de factuur."} Beide keuzes blijven buiten resultaat en btw. Alleen losse boekingen uit de geselecteerde periode komen in aanmerking.</p>
+      <Field label={internal ? "Andere eigen rekening" : "Naam andere bv"}><input key={kind + selected} className="input" required name="account" defaultValue={original?.relation} /></Field>
+      {!selected && <>
+        <Field label="Boekdatum"><input className="input" type="date" name="date" required min={year + "-01-01"} max={year + "-12-31"} /></Field>
+        <Field label="Richting"><select className="input" name="direction"><option value="expense">Afgeschreven</option><option value="income">Bijgeschreven</option></select></Field>
+        <Field label="Bedrag (€)"><input className="input" name="amount" inputMode="decimal" required /></Field>
+        <Field label="Omschrijving"><input className="input" name="description" /></Field>
+      </>}
+      {error && <p role="alert">{error}</p>}
+      <button className="primary-button" type="submit">{selected ? "Omzetten naar balanspost" : "Overboeking opslaan"}</button>
+    </form>
+  </details>;
+}
+
 function EntryTable({
   entries,
   onDocument,
@@ -5998,7 +6090,7 @@ function EntryTable({
                     <span className="block text-xs text-[var(--muted)]">op {entry.paidDate}</span>
                   ) : null}
                 </td>
-                <td className="py-3 pr-3">{entry.balanceOnly ? "Balans" : entry.type === "income" ? "Inkomsten" : "Uitgaven"}</td>
+                <td className="py-3 pr-3">{entry.transferKind ? (entry.type === "income" ? "Balans · bij" : "Balans · af") : entry.balanceOnly ? "Balans" : entry.type === "income" ? "Inkomsten" : "Uitgaven"}</td>
                 <td className="py-3 pr-3">{entry.category}</td>
                 <td className="py-3 pr-3">
                   <span className="text-xs font-semibold text-[var(--muted)]">
@@ -6015,12 +6107,12 @@ function EntryTable({
                 </td>
                 <td className="py-3 pr-3">
                   <div className="flex gap-2">
-                    <button className="ghost-button" onClick={() => onEdit(entry)}>
-                      Bewerk
-                    </button>
-                    <button className="ghost-button" onClick={() => onRemove(entry.id)}>
+                    {(!entry.transferKind || entry.transferOriginal) && <button className="ghost-button" onClick={() => onEdit(entry)}>
+                      {entry.transferOriginal ? "Herstel boeking" : "Bewerk"}
+                    </button>}
+                    {!entry.transferOriginal && <button className="ghost-button" onClick={() => onRemove(entry.id)}>
                       Verwijder
-                    </button>
+                    </button>}
                   </div>
                 </td>
               </tr>
