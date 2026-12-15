@@ -72,6 +72,7 @@ type TabKey =
   | "payrollTax"
   | "wkr"
   | "rc"
+  | "questions"
   | "checks"
   | "reports"
   | "contacts"
@@ -81,6 +82,7 @@ type WorkspaceState = "checking" | "setup" | "locked" | "unlocked";
 
 type Entry = AccountingEntryFields & {
   taxPeriod?: string;
+  reviewNote?: string;
   transferKind?: TransferKind;
   transferOriginal?: Entry;
   issuedInvoiceId?: string;
@@ -2520,6 +2522,7 @@ export default function Home() {
   const unknownRelationEntries = filteredEntries.filter(
     (entry) => !entry.relation.trim() || entry.relation === "Onbekende relatie",
   );
+  const questions = filteredEntries.filter(e => e.transferKind === "suspense" || e.reviewNote?.trim());
   const checkCount =
     missingSettings.length +
     openEntries.length +
@@ -2729,6 +2732,9 @@ export default function Home() {
       return;
     }
 
+    if (editedSalesEntry?.reviewNote && entryUsesSplitVatLines) {
+      setEntryVatError("Verwerk de vraagpost op één regel om de bankmutatie te behouden."); return;
+    }
     if (entryForm.type === "expense") {
       if (entryForm.purchaseVat === "nl_reverse" && (entryUsesSplitVatLines ? entryForm.vatLines.some(l => !["9", "21"].includes(l.vatRate)) : !["9", "21"].includes(entryForm.vatRate))) { setEntryVatError("Kies 21% of 9% als rekentarief voor verlegde btw."); return; }
       const preview = expenseTaxPreview(Number(entryTaxBase), Number(entryTaxVat), String(entryForm.expenseTaxRule) as ExpenseTaxRule, Boolean(entryForm.inputVatBlocked), Number(parseAmountInput(entryForm.nonDeductibleAmount) ?? 0), Number(vatDeductionPercent));
@@ -2873,6 +2879,11 @@ export default function Home() {
 
     const taxFields = rawEntry.type === "expense" ? prepareExpenseTaxLines([{ type: "expense" as const, date: entryForm.date, amount, vatRate: Number(entryForm.vatRate), purchaseVat: entryForm.purchaseVat || undefined }], entryForm.expenseTaxRule, entryForm.nonDeductibleNote, entryForm.inputVatBlocked, parseAmountInput(entryForm.nonDeductibleAmount) ?? 0, Number(vatDeductionPercent), parseAmountInput(entryForm.amountInclVat) ?? undefined)[0] : {};
     const entry: Entry = { ...rawEntry, ...taxFields };
+    if (editedSalesEntry?.reviewNote && (entry.type !== editedSalesEntry.type || entry.status !== "paid" ||
+      entry.rcDga || entry.paidDate !== editedSalesEntry.paidDate ||
+      roundCents(getEntryTotalInclVat(entry)) !== roundCents(editedSalesEntry.amount))) {
+      setEntryVatError("Behoud de richting, bankdatum en het betaalde bedrag inclusief btw van de vraagpost."); return;
+    }
     if (editedSalesEntry?.bankPaymentIds?.length && (entry.type !== editedSalesEntry.type || entry.amount !== editedSalesEntry.amount || entry.vatRate !== editedSalesEntry.vatRate || entry.status !== "paid" || entry.paidDate !== editedSalesEntry.paidDate || entry.invoiceNumber !== editedSalesEntry.invoiceNumber || getEntryTotalInclVat(entry) !== getEntryTotalInclVat(editedSalesEntry))) {
       setEntryVatError("Deze boeking is aan bankbetalingen gekoppeld. Ontkoppel eerst de betaling bij Facturen inlezen → Betalingen bepalen met bankafschriften voordat je bedrag, factuurnummer of betaalgegevens wijzigt."); return;
     }
@@ -4005,7 +4016,7 @@ export default function Home() {
           <div className="sidebar-section"><span>ACTIEVE ADMINISTRATIE</span><select className="sidebar-client-select" aria-label="Wissel administratie" value={active.id} onChange={(event) => openAdministration(event.target.value)}>{administrations.map((admin) => <option key={admin.id} value={admin.id}>{admin.name}</option>)}</select></div>
           <nav aria-label="Administratie" className="sidebar-section">{[["overview", "Overzicht", "01"], ["entries", "Boekingen", "02"], ["invoices", "Facturen inlezen", "03"], ["salesInvoices", "Verkoopfacturen maken", "+"], ["documents", "Documenten", "04"], ["filings", "Aangiftewerkruimte", "05"], ["contacts", "Klanten & leveranciers", "06"]].map(([key,label,icon]) => <button key={key} className={`sidebar-link ${tab === key ? "is-active" : ""}`} onClick={() => setTab(key as TabKey)}><i>{icon}</i>{label}</button>)}</nav>
           <details className="sidebar-section" open={["payroll","employeePayroll","payrollTax","wkr","rc"].includes(tab)}><summary>SALARIS & DGA</summary>{[["payroll","Salarissen"],["employeePayroll","Medewerkerloonstroken"],["payrollTax","Loonheffingen"],["wkr","Werkkostenregeling"],["rc","Rekening-courant DGA"]].map(([key,label]) => <button key={key} className={`sidebar-link ${tab === key ? "is-active" : ""}`} onClick={() => setTab(key as TabKey)}>{label}</button>)}</details>
-          <nav className="sidebar-section">{[["checks",`Controles${checkCount ? ` (${checkCount})` : ""}`],["reports","Rapporten & downloads"],["settings","Instellingen"]].map(([key,label]) => <button className={`sidebar-link ${tab === key ? "is-active" : ""}`} key={key} onClick={() => setTab(key as TabKey)}>{label}</button>)}</nav>
+          <nav className="sidebar-section">{[["questions",`Vraagposten (${questions.length})`],["checks",`Controles${checkCount ? ` (${checkCount})` : ""}`],["reports","Rapporten & downloads"],["settings","Instellingen"]].map(([key,label]) => <button className={`sidebar-link ${tab === key ? "is-active" : ""}`} key={key} onClick={() => setTab(key as TabKey)}>{label}</button>)}</nav>
           <div className="sidebar-footer"><span className="live-dot" style={{ background: syncState === "saved" ? "var(--teal)" : "#b45309" }} /><small aria-live="polite">{saveStatus}</small><button onClick={lockWorkspace}>Vergrendel</button></div>
         </aside>
 
@@ -4127,7 +4138,7 @@ export default function Home() {
                   <div>
                     <p className="eyebrow">{active.name + " · " + active.fiscalYear}</p>
                     <h3>{editingEntryId ? "Factuur bewerken" : entryForm.type === "income" ? "Verkoopfactuur inboeken" : "Inkoopfactuur inboeken"}</h3>
-                    <p className="mt-1 text-sm text-[var(--muted)]">Van factuurgegevens naar een gecontroleerde boeking, op één scherm.</p>
+                    <p className="mt-1 text-sm text-[var(--muted)]">{editedSalesEntry?.reviewNote ? "Vraagpost · " + editedSalesEntry.reviewNote + " Controleer categorie en btw. Bij opslaan wordt de bestaande post vervangen." : "Van factuurgegevens naar een gecontroleerde boeking, op één scherm."}</p>
                   </div>
                   {editingEntryId ? (
                     <button className="ghost-button" onClick={cancelEditEntry} type="button">
@@ -4588,10 +4599,10 @@ export default function Home() {
               <TransferPanel onPayroll={() => setTab("payrollTax")} key={JSON.stringify([active.id, active.fiscalYear, period])} entries={filteredEntries} year={active.fiscalYear}
                 onSave={transfer => {
                   if (editingEntryId === transfer.id) cancelEditEntry();
-                  updateActive({ ...active, entries: transfer.transferOriginal
+                  updateActive({ ...active, entries: active.entries.some(item => item.id === transfer.id)
                     ? active.entries.map(item => item.id === transfer.id ? transfer : item)
                     : [transfer, ...active.entries] });
-                  setSaveStatus("Balanspost verwerkt in " + active.name + " op " + formatDutchDate(transfer.date));
+                  setSaveStatus(transfer.reviewNote ? "Opgenomen onder Vraagposten" : "Balanspost verwerkt in " + active.name + " op " + formatDutchDate(transfer.date));
                 }} />
               <details className="panel"><summary className="cursor-pointer font-semibold">Btw-betalingen controleren</summary><VatPayments key={active.id + "-" + active.fiscalYear} admin={active} setTarget={(key, amount) => updateActive({ ...active, vatTargets: { ...active.vatTargets, [key]: amount } })} /></details>
               <EntryTable
@@ -4988,6 +4999,22 @@ export default function Home() {
             </div>
           )}
 
+          {tab === "questions" && <ReviewPanel key={JSON.stringify([active.id,active.fiscalYear,period])} entries={questions} periodLabel={active.name + " · " + active.fiscalYear + " · " + periodLabel}
+            onPayroll={() => setTab("payrollTax")}
+            onUpdate={next => {
+              if (editingEntryId === next.id) cancelEditEntry();
+              updateActive({ ...active, entries: active.entries.map(item => item.id === next.id ? next : item) });
+              setSaveStatus(next.reviewNote ? "Vraag bewaard" : "Vraagpost verwerkt");
+            }}
+            onInvoice={e => {
+              if (editingEntryId && editingEntryId !== e.id && !window.confirm("Andere bewerking sluiten?")) return;
+              editEntry({ ...e, transferKind: undefined, category: entryCategories[e.type][0] });
+            }}
+            onDownload={rows => downloadBlob(periodFileBase + "-vraagposten.pdf", buildTablePdf(active, "Openstaande vraagposten", periodLabel, [{
+              title: "Te bespreken bankmutaties", headers: ["Datum", "Relatie", "Omschrijving", "Bij / af", "Vraag"],
+              widths: [78, 140, 180, 95, 250], rows: rows.map(e => [formatDutchDate(e.date), e.relation, e.description,
+                (e.type === "income" ? "Bij " : "Af ") + money.format(e.amount), e.reviewNote || "Waarvoor was deze betaling?"])
+            }], { landscape: true }))} />}
           {tab === "checks" && (
             <div className="mt-6 grid gap-5 xl:grid-cols-4">
               <Metric label="Aandachtspunten" value={String(checkCount)} accent={checkCount ? "coral" : "teal"} />
@@ -5957,6 +5984,7 @@ function CompactEntries({ entries }: { entries: Entry[] }) {
 }
 
 const balanceLabels = {
+  suspense: "Vraagposten / nog uit te zoeken",
   internal: "Kruisposten", intercompany: "Rekening-courant groepsmaatschappij",
   vatPaid: "Betaalde omzetbelasting", vatReceived: "Ontvangen omzetbelasting",
   corporate: "Betaalde vennootschapsbelasting", draw: "Privéopname", deposit: "Privéstorting", other: "Overige balansposten",
@@ -6048,24 +6076,63 @@ function balanceTransfer(kind: TransferKind, account: string, data: Pick<Entry, 
   };
 }
 
-function TransferPanel({ entries, year, onSave, onPayroll }: {
+function ReviewPanel({ entries, periodLabel, onUpdate, onInvoice, onDownload, onPayroll }: {
+  entries: Entry[]; periodLabel: string; onUpdate: (entry: Entry) => void; onInvoice: (entry: Entry) => void;
+  onDownload: (rows: Entry[]) => void; onPayroll: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [expanded, setExpanded] = useState("");
+  const rows = entries.filter(e => [e.relation, e.description, e.reviewNote, e.category, formatDutchDate(e.date), money.format(e.amount)]
+    .join(" ").toLowerCase().includes(query.trim().toLowerCase())).sort((a,b) => a.date.localeCompare(b.date));
+  const total = (type: EntryType) => money.format(rows.reduce((sum,e) => sum + (e.type === type ? e.amount : 0), 0));
+  return <section className="panel mt-6 grid gap-4">
+    <div className="section-title"><div><p className="eyebrow">{periodLabel}</p><h3>Vraagposten · {rows.length} van {entries.length}</h3></div>
+      <button className="secondary-button" disabled={!rows.length} onClick={() => onDownload(rows)}>Download selectie als PDF</button></div>
+    <p>Bij {total("income")} · Af {total("expense")}</p>
+    <input className="input" type="search" aria-label="Zoek in vraagposten" placeholder="Zoek op relatie, omschrijving, bedrag of vraag" value={query} onChange={event => setQuery(event.target.value)} />
+    {!rows.length && <p>{query ? "Geen resultaten voor deze zoekopdracht." : "Geen openstaande vragen in deze periode. Voeg een vraagpost toe via Boekingen → Balanspost boeken."}</p>}
+    {rows.map(e => <article key={e.id} className="grid gap-3 border-t border-[var(--line)] py-4">
+      <div><p className="eyebrow">{formatDutchDate(e.date)} · {e.category}</p>
+        <h4 className="font-bold">{e.relation} · {e.type === "income" ? "Bij" : "Af"} {money.format(e.amount)}</h4><p>{e.description}</p></div>
+      <form className="grid gap-2" onSubmit={event => {
+        event.preventDefault();
+        const note = String(new FormData(event.currentTarget).get("note") ?? "").trim();
+        if (note) onUpdate({ ...e, reviewNote: note });
+      }}>
+        <Field label="Vraag voor de klant"><textarea name="note" className="input" required maxLength={500} defaultValue={e.reviewNote} /></Field>
+        <div className="flex flex-wrap gap-2">
+          <button type="submit" className="ghost-button">Vraag bewaren</button>
+          {e.transferKind !== "suspense" && <button type="button" className="secondary-button" onClick={() => {
+            if (window.confirm("Vraag afsluiten en de huidige boeking behouden?")) onUpdate({ ...e, reviewNote: undefined });
+          }}>Huidige boeking bevestigen</button>}
+          <button type="button" className="secondary-button" onClick={() => setExpanded(expanded === e.id ? "" : e.id)}>{expanded === e.id ? "Annuleren" : "Toewijzen aan balanspost"}</button>
+          <button type="button" className="ghost-button" onClick={() => onInvoice(e)}>Als inkomsten of uitgaven verwerken</button>
+        </div>
+      </form>
+      {expanded === e.id && <TransferPanel resolving={e} entries={[]} year={Number(e.date.slice(0,4))} onPayroll={onPayroll} onSave={next => { setExpanded(""); onUpdate(next); }} />}
+    </article>)}
+  </section>;
+}
+
+function TransferPanel({ entries, year, onSave, onPayroll, resolving }: {
+  resolving?: Entry;
   onPayroll: () => void;
   entries: Entry[]; year: number; onSave: (entry: Entry) => void;
 }) {
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(resolving?.id ?? "");
   const [kind, setKind] = useState<TransferKind>("internal");
   const [error, setError] = useState("");
-  const candidates = entries.filter(transferable);
-  const original = candidates.find(e => e.id === selected);
+  const candidates = entries.filter(e => transferable(e) || (kind === "suspense" && !e.reviewNote && (e.transferKind === "intercompany" || e.transferKind === "other")));
+  const original = resolving ?? candidates.find(e => e.id === selected);
   const internal = kind === "internal";
   const vat = kind === "vatPaid" || kind === "vatReceived";
   const tax = vat || kind === "corporate";
   const fixed = tax || kind === "draw" || kind === "deposit";
   const direction = kind === "vatReceived" || kind === "deposit" ? "income" : "expense";
   const net = entries.reduce((sum, e) => e.transferKind === "internal" ? sum + (e.type === "expense" ? e.amount : -e.amount) : sum, 0);
-  return <details className="panel">
-    <summary className="cursor-pointer font-semibold">Balanspost boeken</summary>
-    <p className="my-3">Kruisposten in deze periode (af − bij) · {money.format(roundCents(net))}</p>
+  return <details className="panel" open={resolving ? true : undefined}>
+    <summary className="cursor-pointer font-semibold">{resolving ? "Definitieve balanspost" : "Balanspost boeken"}</summary>
+    {!resolving && <p className="my-3">Kruisposten in deze periode (af − bij) · {money.format(roundCents(net))}</p>}
     <form className="grid gap-3 md:grid-cols-2" onSubmit={event => {
       event.preventDefault();
       const form = event.currentTarget;
@@ -6084,44 +6151,54 @@ function TransferPanel({ entries, year, onSave, onPayroll }: {
       if (taxPeriod && (!/^[0-9]{4}$/.test(read("taxYear")) || (vat && !taxPeriods.includes(read("period"))))) {
         setError("Kies het aangiftejaar en tijdvak."); return;
       }
-      if (original && !window.confirm("Deze boeking wordt betaald gemarkeerd. Het volledige bedrag van " + money.format(amount) + " verhuist naar de balans. Eerdere omzet, kosten en btw van deze regel vervallen. Doorgaan?")) return;
+      const reviewNote = read("reviewNote");
+      if (kind === "suspense" && !reviewNote) { setError("Vul de vraag voor de klant in."); return; }
+      if (!resolving && original?.transferKind && kind === "suspense") {
+        onSave({ ...original, reviewNote }); form.reset(); setSelected(""); setKind("internal"); setError(""); return;
+      }
+      if (resolving && !window.confirm("Deze vraagpost vervangen door " + balanceLabels[kind] + "?")) return;
+      if (!resolving && original && !window.confirm("Deze boeking wordt betaald gemarkeerd. Het volledige bedrag van " + money.format(amount) + " verhuist naar de balans. Eerdere omzet, kosten en btw van deze regel vervallen. Doorgaan?")) return;
       const transfer = balanceTransfer(kind, read("account"), {
         id: original?.id || uid(), date, amount,
         type: fixed ? direction : original?.type || (read("direction") === "income" ? "income" : "expense"),
         description: [taxPeriod ? balanceLabels[kind] + " " + taxLabel(taxPeriod) : "", original?.description || read("description")].filter(Boolean).join(" · ") || balanceLabels[kind],
-      }, original);
-      onSave({ ...transfer, taxPeriod });
+      }, resolving ? undefined : original);
+      onSave({ ...transfer, taxPeriod, reviewNote: reviewNote || undefined,
+        paidDate: original?.paidDate || transfer.paidDate, documentId: original?.documentId,
+        transferOriginal: resolving ? resolving.transferOriginal : transfer.transferOriginal });
       form.reset(); setSelected(""); setKind("internal"); setError("");
     }}>
-      <Field label="Boeking"><select className="input" value={selected} onChange={e => setSelected(e.target.value)}>
+      {!resolving && <Field label="Boeking"><select className="input" value={selected} onChange={e => setSelected(e.target.value)}>
         <option value="">Nieuwe overboeking</option>
         {candidates.map(e => <option key={e.id} value={e.id}>{formatDutchDate(e.date)} · {e.type === "income" ? "Bij" : "Af"} {money.format(getEntryTotalInclVat(e))} · {e.relation} · {e.description}</option>)}
-      </select></Field>
-      <Field label="Verwerking"><select className="input" value={kind} onChange={e => { if (e.target.value === "payroll") { onPayroll(); return; } setKind(e.target.value as TransferKind); setError(""); }}>
+      </select></Field>}
+      <Field label="Verwerking"><select className="input" value={kind} onChange={e => { if (!resolving && original?.transferKind) setSelected(""); if (e.target.value === "payroll") { onPayroll(); return; } setKind(e.target.value as TransferKind); setError(""); }}>
         <option value="internal">Kruispost · eigen rekeningen</option>
         <option value="intercompany">Rekening-courant · andere bv</option>
         <option value="vatPaid">Betaalde omzetbelasting</option>
         <option value="vatReceived">Ontvangen omzetbelasting</option>
-        <option value="payroll">Betaalde loonheffingen → naar Loonheffingen</option>
+        {!resolving && <option value="payroll">Betaalde loonheffingen → naar Loonheffingen</option>}
+        {!resolving && <option value="suspense">Vraagposten / nog uit te zoeken</option>}
         <option value="corporate">Betaalde vennootschapsbelasting</option>
         <option value="draw">Privéopname</option>
         <option value="deposit">Privéstorting</option>
         <option value="other">Overige balansposten</option>
       </select></Field>
-      <p className="md:col-span-2">{internal ? "Boek de afschrijving en de ontvangst apart." : kind === "intercompany" ? "Boek de tegenpost ook in de andere bv. Koppel een factuurbetaling aan de factuur." : vat ? "Kies het tijdvak van de aangifte en gebruik de bankdatum als boekdatum. Vul onder Btw-betalingen het aangiftebedrag in voor de controle." : kind === "corporate" ? "Kies het belastingjaar van de aanslag." : kind === "other" ? "Vul de balansrekening en de tegenpartij in." : "Voor privébewegingen van de ondernemer. Gebruik voor een dga de rekening-courant DGA."} Balansposten blijven buiten resultaat en btw.</p>
+      {kind === "suspense" && <Field label="Vraag voor de klant"><textarea className="input" name="reviewNote" required maxLength={500} placeholder="Waarvoor is dit bedrag overgemaakt?" /></Field>}
+      <p className="md:col-span-2">{kind === "suspense" ? "Vul de bankomschrijving in en kies eventueel een bestaande boeking. Bij een bestaande rekening-courant tussen bv’s of overige balanspost blijft de categorie behouden." : internal ? "Boek de afschrijving en de ontvangst apart." : kind === "intercompany" ? "Boek de tegenpost ook in de andere bv. Koppel een factuurbetaling aan de factuur." : vat ? "Kies het tijdvak van de aangifte en gebruik de bankdatum als boekdatum. Vul onder Btw-betalingen het aangiftebedrag in voor de controle." : kind === "corporate" ? "Kies het belastingjaar van de aanslag." : kind === "other" ? "Vul de balansrekening en de tegenpartij in." : "Voor privébewegingen van de ondernemer. Gebruik voor een dga de rekening-courant DGA."} Balansposten blijven buiten resultaat en btw.</p>
       {tax && <>
         <Field label="Belastingjaar"><input className="input" type="number" name="taxYear" required min="1900" max="9999" defaultValue={year} /></Field>
         {vat && <Field label="Aangiftetijdvak"><select className="input" name="period" required defaultValue=""><option value="">Kies tijdvak</option>{taxPeriods.map(p => <option key={p} value={p}>{taxLabel(year + "/" + p).replace(String(year), "").trim()}</option>)}</select></Field>}
       </>}
-      <Field label={internal ? "Andere eigen rekening" : kind === "intercompany" ? "Naam andere bv" : kind === "other" ? "Balansrekening en tegenpartij" : "Relatie"}><input key={kind + selected} className="input" required name="account" readOnly={tax} defaultValue={tax ? "Belastingdienst" : original?.relation || (fixed ? "Privé" : "")} /></Field>
+      <Field label={internal ? "Andere eigen rekening" : kind === "intercompany" ? "Naam andere bv" : kind === "other" ? "Balansrekening en tegenpartij" : "Relatie"}><input key={kind + selected} className="input" required name="account" readOnly={tax || Boolean(!resolving && original?.transferKind)} defaultValue={tax ? "Belastingdienst" : original?.relation || (fixed ? "Privé" : kind === "suspense" ? "Onbekende relatie" : "")} /></Field>
       {!selected && <>
         <Field label="Boekdatum"><input className="input" type="date" name="date" required min={year + "-01-01"} max={year + "-12-31"} /></Field>
         <Field label="Richting"><select key={kind} className="input" name="direction" disabled={fixed} defaultValue={direction}><option value="expense">Afgeschreven</option><option value="income">Bijgeschreven</option></select></Field>
         <Field label="Bedrag (€)"><input className="input" name="amount" inputMode="decimal" required /></Field>
-        <Field label="Omschrijving"><input className="input" name="description" /></Field>
+        <Field label="Omschrijving"><input className="input" name="description" required={kind === "suspense"} /></Field>
       </>}
       {error && <p role="alert">{error}</p>}
-      <button className="primary-button" type="submit">{selected ? "Omzetten naar balanspost" : "Balanspost opslaan"}</button>
+      <button className="primary-button" type="submit">{resolving ? "Vraagpost verwerken" : kind === "suspense" ? "Vraagpost bewaren" : selected ? "Omzetten naar balanspost" : "Balanspost opslaan"}</button>
     </form>
   </details>;
 }
@@ -6179,6 +6256,7 @@ function EntryTable({
                 <td className="py-3 pr-3">{entry.invoiceNumber || "-"}</td>
                 <td className="py-3 pr-3">
                   <strong className="block">{entry.description}</strong>
+                  {entry.reviewNote && <span className="status-pill">Nog uit te zoeken</span>}
                   {entry.documentId && <button className="document-link" onClick={() => onDocument(entry.documentId!)}>↓ Origineel document</button>}
                 </td>
                 <td className="py-3 pr-3">{money.format(entry.amount)}</td>
