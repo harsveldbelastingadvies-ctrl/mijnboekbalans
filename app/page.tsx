@@ -80,6 +80,7 @@ type PeriodKey = "year" | "q1" | "q2" | "q3" | "q4";
 type WorkspaceState = "checking" | "setup" | "locked" | "unlocked";
 
 type Entry = AccountingEntryFields & {
+  taxPeriod?: string;
   transferKind?: TransferKind;
   transferOriginal?: Entry;
   issuedInvoiceId?: string;
@@ -178,6 +179,7 @@ type Administration = {
   email?: string;
   phone?: string;
   address?: string;
+  vatTargets?: Record<string, number>;
   filingDossiers?: FilingDossier[];
   id: string;
   name: string;
@@ -4583,7 +4585,7 @@ export default function Home() {
 <div className="invoice-editor-actions"><p>{active.name} · boekjaar {active.fiscalYear}</p><button className="primary-button" type="submit">{editingEntryId ? "Wijziging opslaan" : entryForm.type === "income" ? "Verkoopfactuur opslaan" : "Inkoopfactuur opslaan"}</button></div>
 </form></section>
 
-              <TransferPanel key={JSON.stringify([active.id, active.fiscalYear, period])} entries={filteredEntries} year={active.fiscalYear}
+              <TransferPanel onPayroll={() => setTab("payrollTax")} key={JSON.stringify([active.id, active.fiscalYear, period])} entries={filteredEntries} year={active.fiscalYear}
                 onSave={transfer => {
                   if (editingEntryId === transfer.id) cancelEditEntry();
                   updateActive({ ...active, entries: transfer.transferOriginal
@@ -4591,6 +4593,7 @@ export default function Home() {
                     : [transfer, ...active.entries] });
                   setSaveStatus("Balanspost verwerkt in " + active.name + " op " + formatDutchDate(transfer.date));
                 }} />
+              <details className="panel"><summary className="cursor-pointer font-semibold">Btw-betalingen controleren</summary><VatPayments key={active.id + "-" + active.fiscalYear} admin={active} setTarget={(key, amount) => updateActive({ ...active, vatTargets: { ...active.vatTargets, [key]: amount } })} /></details>
               <EntryTable
                 entries={filteredEntries}
                 onDocument={(id) => downloadAdministrationDocument(workspacePin, active.id, id).catch((error) => setSaveStatus(error.message))}
@@ -5294,6 +5297,7 @@ export default function Home() {
                 </div>
                 <p className="mt-4 text-sm leading-6 text-[var(--muted)]">Btw volgt de btw-datum; kosten volgen de factuurdatum. Kies bovenaan het kwartaal waarvoor je aangifte voorbereidt. De gekozen btw-datum wordt bij het boeken vastgelegd. Bestaande boekingen worden niet automatisch verschoven.</p>
                 <InternationalVatReport data={vatOverview.international} />
+                <VatPayments key={active.id + "-" + active.fiscalYear} admin={active} setTarget={(key, amount) => updateActive({ ...active, vatTargets: { ...active.vatTargets, [key]: amount } })} />
                 {vatOverview.deferredEntries.length > 0 && <div className="mt-4 text-sm"><strong>Inkoopfacturen uit eerdere kwartalen</strong><ul className="mt-2 grid gap-1">{vatOverview.deferredEntries.map((entry) => <li key={entry.id}>{entry.invoiceNumber || entry.description}: factuur {formatDutchDate(entry.date)} → btw {formatDutchDate(getVatDate(entry))} · {money.format(deductibleExpenseVat({ ...entry }, Number(vatDeductionPercent)))}</li>)}</ul></div>}
                 <p className="mt-4 text-sm leading-6 text-[var(--muted)]">
                   {summary.depreciationCount
@@ -5952,7 +5956,78 @@ function CompactEntries({ entries }: { entries: Entry[] }) {
   );
 }
 
-type TransferKind = "internal" | "intercompany";
+const balanceLabels = {
+  internal: "Kruisposten", intercompany: "Rekening-courant groepsmaatschappij",
+  vatPaid: "Betaalde omzetbelasting", vatReceived: "Ontvangen omzetbelasting",
+  corporate: "Betaalde vennootschapsbelasting", draw: "Privéopname", deposit: "Privéstorting", other: "Overige balansposten",
+};
+type TransferKind = keyof typeof balanceLabels;
+const taxPeriods = ["q1", "q2", "q3", "q4", "year", ...Array.from({ length: 12 }, (_, i) => "m" + String(i + 1).padStart(2, "0"))];
+function taxLabel(key: string) {
+  const [year, part] = key.split("/");
+  if (part?.startsWith("m")) return monthLabel(year + "-" + part.slice(1));
+  return (part === "year" ? "Jaar" : part.toUpperCase()) + " " + year;
+}
+
+function taxRows(admin: Administration) {
+  const totals = new Map<string, number>();
+  for (const filing of admin.filingDossiers ?? []) {
+    if (filing.status === "submitted") totals.set(filing.snapshot.year + "/" + filing.snapshot.period, 0);
+  }
+  for (const key of Object.keys(admin.vatTargets ?? {})) totals.set(key, 0);
+  for (const entry of admin.entries) {
+    if (!entry.taxPeriod || (entry.transferKind !== "vatPaid" && entry.transferKind !== "vatReceived")) continue;
+    const sign = entry.transferKind === "vatPaid" ? 1 : -1;
+    totals.set(entry.taxPeriod, (totals.get(entry.taxPeriod) ?? 0) + sign * Math.round(entry.amount * 100));
+  }
+  return Array.from(totals.keys()).sort().reverse().map(key => {
+    const paid = totals.get(key) ?? 0;
+    const target = admin.vatTargets?.[key];
+    const left = target == null ? null : Math.round(target * 100) - paid;
+    const status = left === null ? "Aangiftebedrag invullen" : left === 0 ?
+      (target === 0 ? "Geen saldo" : target < 0 ? "Ontvangen" : "Betaald") :
+      (left > 0 ? "Te betalen " : "Te ontvangen ") + money.format(Math.abs(left) / 100);
+    return { key, paid, status };
+  });
+}
+
+function VatPayments({ admin, setTarget }: { admin: Administration; setTarget: (key: string, value: number) => void }) {
+  const [year, changeYear] = useState(String(admin.fiscalYear));
+  const [period, changePeriod] = useState("q1");
+  const [error, setError] = useState("");
+  const key = year + "/" + period;
+  const rows = taxRows(admin);
+  return <section className="panel grid gap-3">
+    <h3 className="text-lg font-semibold">Btw-betalingen per aangiftetijdvak</h3>
+    <p>Vergelijk de geboekte betalingen en teruggaven met het bedrag op de ingediende aangifte. Vul een teruggaaf met een minteken in. Het aangiftebedrag is alleen voor de controle.</p>
+    <form className="grid gap-3 md:grid-cols-2" onSubmit={event => {
+      event.preventDefault();
+      const raw = String(new FormData(event.currentTarget).get("target") ?? "").trim();
+      const amount = parseAmountInput(raw);
+      if (!/^-?\d+(?:[.,]\d{1,2})?$/.test(raw) || amount === null || !Number.isSafeInteger(Math.round(amount * 100))) {
+        setError("Gebruik bijvoorbeeld 3500 of -450,25 zonder duizendtallen."); return;
+      }
+      setError(""); setTarget(key, amount);
+    }}>
+      <Field label="Aangiftejaar"><input className="input" type="number" required min="1900" max="9999" value={year} onChange={event => changeYear(event.target.value)} /></Field>
+      <Field label="Tijdvak"><select className="input" value={period} onChange={event => changePeriod(event.target.value)}>{taxPeriods.map(p => <option key={p} value={p}>{taxLabel((Number(year) >= 1900 && Number(year) <= 9999 ? year : admin.fiscalYear) + "/" + p)}</option>)}</select></Field>
+      <Field label="Aangiftebedrag (€)"><input className="input" key={key} name="target" required defaultValue={admin.vatTargets?.[key] ?? ""} /></Field>
+      <button className="ghost-button" type="submit">Aangiftebedrag bewaren</button>
+      {error && <p role="alert">{error}</p>}
+    </form>
+    {rows.length ? <div className="overflow-x-auto"><table className="w-full text-left text-sm">
+      <thead><tr>{["Tijdvak","Aangifte","Netto betaald","Status"].map(label => <th className="p-2" key={label}>{label}</th>)}</tr></thead>
+      <tbody>{rows.map(row => <tr key={row.key}>
+        <td className="p-2"><button className="document-link" onClick={() => { const [y,p] = row.key.split("/"); changeYear(y); changePeriod(p); }}>{taxLabel(row.key)}</button></td>
+        <td className="p-2">{admin.vatTargets?.[row.key] == null ? "—" : money.format(admin.vatTargets[row.key])}</td>
+        <td className="p-2">{money.format(row.paid / 100)}</td><td className="p-2">{row.status}</td>
+      </tr>)}</tbody>
+    </table></div> : <p>Nog geen ingediende tijdvakken of btw-betalingen in deze administratie.</p>}
+    <small>Alle boekjaren in deze administratie. Klik op een tijdvak om het controlebedrag aan te passen. Een negatief bedrag onder ‘Netto betaald’ in deze tabel betekent een netto teruggaaf.</small>
+  </section>;
+}
+
+
 
 function transferable(e: Entry) {
   return !e.balanceOnly && !e.issuedInvoiceId && !e.salaryRecordId && !e.payrollDeclarationId &&
@@ -5967,13 +6042,14 @@ function balanceTransfer(kind: TransferKind, account: string, data: Pick<Entry, 
   return {
     id: data.id, date: data.date, paidDate: original?.paidDate || data.date,
     relation: account.trim(), type: data.type, amount: data.amount, description: data.description,
-    category: kind === "internal" ? "Kruisposten" : "Rekening-courant groepsmaatschappij",
+    category: balanceLabels[kind],
     status: "paid", balanceOnly: true, vatRate: 0, documentId: original?.documentId,
     transferKind: kind, transferOriginal: original,
   };
 }
 
-function TransferPanel({ entries, year, onSave }: {
+function TransferPanel({ entries, year, onSave, onPayroll }: {
+  onPayroll: () => void;
   entries: Entry[]; year: number; onSave: (entry: Entry) => void;
 }) {
   const [selected, setSelected] = useState("");
@@ -5982,9 +6058,13 @@ function TransferPanel({ entries, year, onSave }: {
   const candidates = entries.filter(transferable);
   const original = candidates.find(e => e.id === selected);
   const internal = kind === "internal";
+  const vat = kind === "vatPaid" || kind === "vatReceived";
+  const tax = vat || kind === "corporate";
+  const fixed = tax || kind === "draw" || kind === "deposit";
+  const direction = kind === "vatReceived" || kind === "deposit" ? "income" : "expense";
   const net = entries.reduce((sum, e) => e.transferKind === "internal" ? sum + (e.type === "expense" ? e.amount : -e.amount) : sum, 0);
   return <details className="panel">
-    <summary className="cursor-pointer font-semibold">Kruispost of rekening-courant boeken</summary>
+    <summary className="cursor-pointer font-semibold">Balanspost boeken</summary>
     <p className="my-3">Kruisposten in deze periode (af − bij) · {money.format(roundCents(net))}</p>
     <form className="grid gap-3 md:grid-cols-2" onSubmit={event => {
       event.preventDefault();
@@ -5997,32 +6077,51 @@ function TransferPanel({ entries, year, onSave }: {
         setError("Controleer de boeking, het boekjaar, de tegenrekening en het positieve bedrag met maximaal twee decimalen.");
         return;
       }
+      if (original && fixed && original.type !== direction) {
+        setError("De richting van deze boeking past niet bij de gekozen balanspost."); return;
+      }
+      const taxPeriod = tax ? read("taxYear") + "/" + (vat ? read("period") : "year") : undefined;
+      if (taxPeriod && (!/^[0-9]{4}$/.test(read("taxYear")) || (vat && !taxPeriods.includes(read("period"))))) {
+        setError("Kies het aangiftejaar en tijdvak."); return;
+      }
       if (original && !window.confirm("Deze boeking wordt betaald gemarkeerd. Het volledige bedrag van " + money.format(amount) + " verhuist naar de balans. Eerdere omzet, kosten en btw van deze regel vervallen. Doorgaan?")) return;
-      onSave(balanceTransfer(kind, read("account"), {
+      const transfer = balanceTransfer(kind, read("account"), {
         id: original?.id || uid(), date, amount,
-        type: original?.type || (read("direction") === "income" ? "income" : "expense"),
-        description: original?.description || read("description") || "Overboeking",
-      }, original));
+        type: fixed ? direction : original?.type || (read("direction") === "income" ? "income" : "expense"),
+        description: [taxPeriod ? balanceLabels[kind] + " " + taxLabel(taxPeriod) : "", original?.description || read("description")].filter(Boolean).join(" · ") || balanceLabels[kind],
+      }, original);
+      onSave({ ...transfer, taxPeriod });
       form.reset(); setSelected(""); setKind("internal"); setError("");
     }}>
       <Field label="Boeking"><select className="input" value={selected} onChange={e => setSelected(e.target.value)}>
         <option value="">Nieuwe overboeking</option>
         {candidates.map(e => <option key={e.id} value={e.id}>{formatDutchDate(e.date)} · {e.type === "income" ? "Bij" : "Af"} {money.format(getEntryTotalInclVat(e))} · {e.relation} · {e.description}</option>)}
       </select></Field>
-      <Field label="Verwerking"><select className="input" value={kind} onChange={e => setKind(e.target.value === "internal" ? "internal" : "intercompany")}>
+      <Field label="Verwerking"><select className="input" value={kind} onChange={e => { if (e.target.value === "payroll") { onPayroll(); return; } setKind(e.target.value as TransferKind); setError(""); }}>
         <option value="internal">Kruispost · eigen rekeningen</option>
         <option value="intercompany">Rekening-courant · andere bv</option>
+        <option value="vatPaid">Betaalde omzetbelasting</option>
+        <option value="vatReceived">Ontvangen omzetbelasting</option>
+        <option value="payroll">Betaalde loonheffingen → naar Loonheffingen</option>
+        <option value="corporate">Betaalde vennootschapsbelasting</option>
+        <option value="draw">Privéopname</option>
+        <option value="deposit">Privéstorting</option>
+        <option value="other">Overige balansposten</option>
       </select></Field>
-      <p className="md:col-span-2">{internal ? "Boek de afschrijving en de ontvangst apart. Bij gelijke bedragen binnen dezelfde periode is het verschil nul." : "Alleen voor een voorschot of aflossing in rekening-courant. Boek de tegenpost afzonderlijk in de andere bv. Koppel een factuurbetaling aan de factuur."} Beide keuzes blijven buiten resultaat en btw. Alleen losse boekingen uit de geselecteerde periode komen in aanmerking.</p>
-      <Field label={internal ? "Andere eigen rekening" : "Naam andere bv"}><input key={kind + selected} className="input" required name="account" defaultValue={original?.relation} /></Field>
+      <p className="md:col-span-2">{internal ? "Boek de afschrijving en de ontvangst apart." : kind === "intercompany" ? "Boek de tegenpost ook in de andere bv. Koppel een factuurbetaling aan de factuur." : vat ? "Kies het tijdvak van de aangifte en gebruik de bankdatum als boekdatum. Vul onder Btw-betalingen het aangiftebedrag in voor de controle." : kind === "corporate" ? "Kies het belastingjaar van de aanslag." : kind === "other" ? "Vul de balansrekening en de tegenpartij in." : "Voor privébewegingen van de ondernemer. Gebruik voor een dga de rekening-courant DGA."} Balansposten blijven buiten resultaat en btw.</p>
+      {tax && <>
+        <Field label="Belastingjaar"><input className="input" type="number" name="taxYear" required min="1900" max="9999" defaultValue={year} /></Field>
+        {vat && <Field label="Aangiftetijdvak"><select className="input" name="period" required defaultValue=""><option value="">Kies tijdvak</option>{taxPeriods.map(p => <option key={p} value={p}>{taxLabel(year + "/" + p).replace(String(year), "").trim()}</option>)}</select></Field>}
+      </>}
+      <Field label={internal ? "Andere eigen rekening" : kind === "intercompany" ? "Naam andere bv" : kind === "other" ? "Balansrekening en tegenpartij" : "Relatie"}><input key={kind + selected} className="input" required name="account" readOnly={tax} defaultValue={tax ? "Belastingdienst" : original?.relation || (fixed ? "Privé" : "")} /></Field>
       {!selected && <>
         <Field label="Boekdatum"><input className="input" type="date" name="date" required min={year + "-01-01"} max={year + "-12-31"} /></Field>
-        <Field label="Richting"><select className="input" name="direction"><option value="expense">Afgeschreven</option><option value="income">Bijgeschreven</option></select></Field>
+        <Field label="Richting"><select key={kind} className="input" name="direction" disabled={fixed} defaultValue={direction}><option value="expense">Afgeschreven</option><option value="income">Bijgeschreven</option></select></Field>
         <Field label="Bedrag (€)"><input className="input" name="amount" inputMode="decimal" required /></Field>
         <Field label="Omschrijving"><input className="input" name="description" /></Field>
       </>}
       {error && <p role="alert">{error}</p>}
-      <button className="primary-button" type="submit">{selected ? "Omzetten naar balanspost" : "Overboeking opslaan"}</button>
+      <button className="primary-button" type="submit">{selected ? "Omzetten naar balanspost" : "Balanspost opslaan"}</button>
     </form>
   </details>;
 }
