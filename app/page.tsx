@@ -4133,12 +4133,13 @@ export default function Home() {
 
           {tab === "entries" && (
             <div className="mt-6 grid gap-5">
+              {editedSalesEntry?.reviewNote && <p className="panel">Vraagpost · {editedSalesEntry.reviewNote} Controleer categorie en btw. Bij opslaan wordt de bestaande post vervangen.</p>}
               <section className="panel entry-workbench">
                 <div className="section-title invoice-editor-heading">
                   <div>
                     <p className="eyebrow">{active.name + " · " + active.fiscalYear}</p>
                     <h3>{editingEntryId ? "Factuur bewerken" : entryForm.type === "income" ? "Verkoopfactuur inboeken" : "Inkoopfactuur inboeken"}</h3>
-                    <p className="mt-1 text-sm text-[var(--muted)]">{editedSalesEntry?.reviewNote ? "Vraagpost · " + editedSalesEntry.reviewNote + " Controleer categorie en btw. Bij opslaan wordt de bestaande post vervangen." : "Van factuurgegevens naar een gecontroleerde boeking, op één scherm."}</p>
+                    <p className="mt-1 text-sm text-[var(--muted)]">Van factuurgegevens naar een gecontroleerde boeking, op één scherm.</p>
                   </div>
                   {editingEntryId ? (
                     <button className="ghost-button" onClick={cancelEditEntry} type="button">
