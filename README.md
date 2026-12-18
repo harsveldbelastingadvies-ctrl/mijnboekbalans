@@ -1,5 +1,11 @@
 # BoekBalans
 
+De eerste [ChatGPT-koppeling](integrations/chatgpt/README.md) is als afzonderlijke,
+standaard uitgeschakelde Cloudflare Worker voorbereid. Deze kan toegestane
+administraties lezen en bestaande Nederlandse verkoopfacturen als concept
+klaarzetten. Boeken vereist menselijke controle op de serverpagina. Zie de
+aparte handleiding voor grenzen, tests en de nog uit te voeren publicatie.
+
 BoekBalans is een eerste webapp voor het bijhouden van ondernemersadministraties.
 De app draait lokaal met een JSON-bestand als opslag en is voorbereid voor online
 hosting met Cloudflare Workers/Sites en D1-databaseopslag. Browseropslag blijft
