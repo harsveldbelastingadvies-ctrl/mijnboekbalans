@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { calculateWkr, companyCashAmount, filterMonth, monthEnd, operatingEntries, payrollOutstanding, payrollSections, payrollSupplement, payrollTotal, rcLedger, rcSections, salaryDeclarationProposal, syncDeclarationEntries, vatEntries } from "../app/lib/payroll-accounting.ts";
+import { roundedDeclarationProposal, calculateWkr, companyCashAmount, filterMonth, monthEnd, operatingEntries, payrollOutstanding, payrollSections, payrollSupplement, payrollTotal, rcLedger, rcSections, salaryDeclarationProposal, syncDeclarationEntries, vatEntries } from "../app/lib/payroll-accounting.ts";
 const entry = (extra = {}) => ({ id: "e", date: "2026-10-10", type: "expense", amount: 100, vatRate: 21, description: "Test", relation: "Leverancier", category: "Kantoorkosten", status: "paid", ...extra });
 const salary = (extra = {}) => ({ id: "s", period: "2026-10", grossSalary: 5000, netSalary: 3257.5, wageTax: 1500, employerHealthContribution: 242.5, zvwContributionType: "dga_contribution", employeeName: "DGA", status: "paid", paymentDate: "2026-10-25", ...extra });
 const declaration = (extra = {}) => ({ id: "d", period: "2026-10", wageTax: 1500, dgaZvw: 242.5, employerZvw: 0, employeeInsurance: 0, endLevy: 0, correction: 0, reference: "123", filedDate: "2026-11-01", payments: [], ...extra });
@@ -74,4 +74,26 @@ test("month filter includes credit notes and exact calendar/year boundaries", ()
   assert.equal(filterMonth(rows, "2026-12").length, 0);
   assert.equal(monthEnd("2026-02"), "2026-02-28"); assert.equal(monthEnd("2024-02"), "2024-02-29");
   assert.equal(payrollSections(declaration(), [salary()])[0].rows[6][1], "€ 1.742,50");
+});
+
+test("Collectieve afronding per rubriek en eenmalige boeking zonder kas- of btw-effect", () => {
+  const s = salary({ wageTax: 39.67, employerHealthContribution: 94.36, zvwContributionType: "employer_levy",
+    employeePayroll: { input: { awfRate: 2.74, aofRate: 6.27 }, result: {
+      awf: 42.39, aof: 96.99, whk: 64.97, wko: 7.73, insurance: 212.08,
+    } } });
+  const period = s.period;
+  const proposal = roundedDeclarationProposal([s], period);
+  const d = { ...proposal, period, id: "oct", endLevy: 0, correction: 0, payments: [] };
+  assert.equal(payrollTotal(d), 342);
+  const admin = { salaries: [s], entries: [] };
+  admin.entries = syncDeclarationEntries(admin, d, true);
+  const rows = syncDeclarationEntries(admin, d, true);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].amount, 4.11);
+  assert.equal(rows[0].type, "income");
+  assert.equal(companyCashAmount(rows[0]), 0);
+  assert.deepEqual(vatEntries(rows), []);
+  assert.equal(roundedDeclarationProposal([s, s], period).employeeInsurance, 421);
+  assert.equal(roundedDeclarationProposal([s, s], period).wageTax, 79);
+  assert.equal(syncDeclarationEntries(admin, { ...d, wageTax: 45 }, true)[0].amount, 3.44);
 });
