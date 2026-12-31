@@ -70,9 +70,48 @@ export function salaryDeclarationProposal(salaries: FinanceSalary[], month: stri
     employerZvw: cents(selected.reduce((total, salary) => total + (salary.zvwContributionType === "employer_levy" ? salary.employerHealthContribution : 0), 0)),
   };
 }
-export function payrollSupplement(declaration: PayrollDeclaration, salaries: FinanceSalary[]) {
-  // Employer Zvw in the salary cost must not also be booked as declaration cost.
-  return cents(declaration.employeeInsurance - salaryDeclarationProposal(salaries, declaration.period).employeeInsurance + declaration.endLevy + declaration.employerZvw - salaryDeclarationProposal(salaries, declaration.period).employerZvw);
+// Round collective monthly rubrics, never individual payslips.
+export function roundedDeclarationProposal(salaries: FinanceSalary[], month: string) {
+  const raw = salaryDeclarationProposal(salaries, month);
+  const groups = new Map<string, number>();
+  for (const salary of salaries) {
+    if (salary.period !== month || !salary.employeePayroll) continue;
+    const { input, result } = salary.employeePayroll;
+    const parts = ["awf", "aof", "whk", "wko"] as const;
+    if (!parts.every(key => Number.isFinite(result[key])) ||
+        cents(parts.reduce((sum, key) => sum + result[key], 0)) !== result.insurance) {
+      // Preserve legacy totals without inventing a breakdown.
+      return raw;
+    }
+    for (const key of parts) {
+      const rate = key === "awf" ? input?.awfRate : key === "aof" ? input?.aofRate : "";
+      const group = key + rate;
+      groups.set(group, (groups.get(group) ?? 0) + Math.round(result[key] * 100));
+    }
+  }
+  return {
+    wageTax: Math.floor(raw.wageTax), dgaZvw: Math.floor(raw.dgaZvw),
+    employerZvw: Math.floor(raw.employerZvw),
+    employeeInsurance: [...groups.values()].reduce((sum, value) => sum + Math.floor(value / 100), 0),
+  };
+}
+
+function reconcilePayroll(d: PayrollDeclaration, salaries: FinanceSalary[]) {
+  const raw = salaryDeclarationProposal(salaries, d.period);
+  const proposal = roundedDeclarationProposal(salaries, d.period);
+  // Only recognize rounding for fields matching the collective proposal.
+  const difference = (key: keyof typeof raw) => d[key] === proposal[key] ? raw[key] - proposal[key] : 0;
+  const employer = difference("employeeInsurance") + difference("employerZvw");
+  return {
+    rounding: cents(employer + difference("wageTax") + difference("dgaZvw")),
+    costs: cents(d.employeeInsurance - raw.employeeInsurance + d.endLevy + d.employerZvw - raw.employerZvw + employer),
+  };
+}
+export function payrollRounding(d: PayrollDeclaration, salaries: FinanceSalary[]) {
+  return reconcilePayroll(d, salaries).rounding;
+}
+export function payrollSupplement(d: PayrollDeclaration, salaries: FinanceSalary[]) {
+  return reconcilePayroll(d, salaries).costs;
 }
 export function monthEnd(month: string) {
   const [year, number] = month.split("-").map(Number);
@@ -82,7 +121,11 @@ export function syncDeclarationEntries(admin: FinanceAdministration, declaration
   // Replacing linked rows makes saving, correcting and paying a declaration idempotent.
   const entries = admin.entries.filter((entry) => entry.payrollDeclarationId !== declaration.id);
   if (process) {
-    const amount = payrollSupplement(declaration, admin.salaries ?? []);
+    const { costs: amount, rounding } = reconcilePayroll(declaration, admin.salaries ?? []);
+    if (rounding) entries.push({ id: `${declaration.id}-rounding`, payrollDeclarationId: declaration.id,
+      date: monthEnd(declaration.period), description: `Afronding loonheffingen ${declaration.period}`,
+      relation: "Belastingdienst", category: "Afrondingsverschillen", type: "income", amount: rounding,
+      vatRate: 0, status: "paid", cashAmount: 0 });
     if (amount !== 0) entries.push({ id: `${declaration.id}-cost`, payrollDeclarationId: declaration.id,
       date: monthEnd(declaration.period), description: `Werkgeverslasten loonaangifte ${declaration.period}`,
       relation: "Belastingdienst", category: "Werkgeverslasten loonheffingen", type: "expense", amount,
@@ -147,6 +190,7 @@ export function payrollSections(declaration: PayrollDeclaration, salaries: Finan
     ] },
     { title: "Boekhoudkundige verwerking", headers: ["Onderdeel", "Verwerking"], widths: [240, 271], rows: [
       ["Loon, pensioen, Zvw en premies werkgever", "Via gekoppelde salarisregels"], ["Aanvullende werkgeverskosten", euro(costs)],
+      ["Afrondingsverschil loonheffingen", euro(payrollRounding(declaration, salaries))],
       ["Status kostenverwerking", declaration.processed ? "Verwerkt" : "Nog niet verwerkt"],
       ["Bruto salarissen tijdvak", euro(gross)], ["Netto salarissen tijdvak", euro(net)],
       ["Overige inhoudingen / aansluitverschil", euro(gross - net - proposal.wageTax - proposal.dgaZvw)],
