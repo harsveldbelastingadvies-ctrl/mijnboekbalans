@@ -4,7 +4,7 @@ import { DutchDateInput } from "./dutch-date-input";
 import { useState, type FormEvent, type ReactNode } from "react";
 import {
   calculateWkr, cents, euro, monthLabel, payrollOutstanding, payrollSections, payrollTotal,
-  rcLedger, rcSections, salaryDeclarationProposal, syncDeclarationEntries,
+  rcLedger, rcSections, payrollRounding, roundedDeclarationProposal, syncDeclarationEntries,
   type FinanceAdministration, type FinanceEntry, type FinanceSection, type PayrollDeclaration, type WkrSettings,
 } from "../lib/payroll-accounting";
 
@@ -34,14 +34,14 @@ export function PayrollTaxPanel({ admin, onChange, onProcess, onPdf }: {
   const [month, setMonth] = useState(monthNow(admin.fiscalYear));
   const declaration = (admin.payrollDeclarations ?? []).find((item) => item.period === month);
   const selectedSalaries = (admin.salaries ?? []).filter((salary) => salary.period === month);
-  const proposal = salaryDeclarationProposal(admin.salaries ?? [], month);
+  const proposal = roundedDeclarationProposal(admin.salaries ?? [], month);
   const save = (record: PayrollDeclaration) => {
     const declarations = [...(admin.payrollDeclarations ?? []).filter((item) => item.id !== record.id), record];
     onChange({ ...admin, payrollDeclarations: declarations, entries: syncDeclarationEntries(admin, record, Boolean(record.processed)) });
   };
   return <div className="mt-6 grid gap-5">
     <section className="panel"><h3 className="text-xl font-semibold">Aangifte loonheffingen</h3>
-      <p className="my-3 text-sm text-[var(--muted)]">Leg de maandelijkse aangifte en betaling vast. Neem de definitieve bedragen uit je loonaangifte over. Indienen doe je via je aangiftesoftware of de Belastingdienst.</p>
+      <p className="my-3 text-sm text-[var(--muted)]">Het voorstel rondt per maand en per rubriek naar beneden af bij volledige premiegegevens. Bij verwerking boekt BoekBalans het afrondingsverschil automatisch. Neem de definitieve bedragen uit je loonaangifte over. Indienen doe je via je aangiftesoftware of de Belastingdienst.</p>
       <div className="max-w-sm"><MonthSelect year={admin.fiscalYear} value={month} onChange={setMonth} /></div>
       <PayrollDeclarationForm key={`${month}-${declaration?.id ?? "new"}`} record={declaration} month={month} proposal={proposal} onSave={save} />
     </section>
@@ -49,7 +49,7 @@ export function PayrollTaxPanel({ admin, onChange, onProcess, onPdf }: {
       <div className="grid gap-3 md:grid-cols-3">{[["Totaal aangifte", payrollTotal(declaration)], ["Betaald / ontvangen", cents(declaration.payments.reduce((total, payment) => total + payment.amount, 0))], ["Nog te betalen (+) / ontvangen (-)", payrollOutstanding(declaration)]].map(([label, value]) => <div className="rounded-xl bg-[var(--surface)] p-4" key={label}><p className="text-sm">{label}</p><strong className="text-xl">{euro(Number(value))}</strong></div>)}</div>
       <Notice>Loonbelasting en de ingehouden DGA-bijdrage Zvw zijn onderdeel van het brutoloon. De betaling wordt geboekt als aflossing van te betalen loonheffingen. Alleen aanvullende werkgeverslasten verhogen de kosten.</Notice>
       <p className="text-sm">{selectedSalaries.length} salarisregel(s) in dit tijdvak. Loonheffing voorstel {euro(proposal.wageTax)}, DGA-Zvw {euro(proposal.dgaZvw)} werkgevers-Zvw {euro(proposal.employerZvw)} en werknemersverzekeringen {euro(proposal.employeeInsurance)}.</p>
-      <p className="text-sm">Verschil aangifte versus salarisregels: loonheffing {euro(declaration.wageTax - proposal.wageTax)}, DGA-Zvw {euro(declaration.dgaZvw - proposal.dgaZvw)}, werkgevers-Zvw {euro(declaration.employerZvw - proposal.employerZvw)}, werknemersverzekeringen {euro(declaration.employeeInsurance - proposal.employeeInsurance)}. Verklaar verschillen, bijvoorbeeld door correcties.</p>
+      <p className="text-sm">Afrondingsverschil bij verwerking {euro(payrollRounding(declaration, selectedSalaries))}. Verschil aangifte versus voorstel: loonheffing {euro(declaration.wageTax - proposal.wageTax)}, DGA-Zvw {euro(declaration.dgaZvw - proposal.dgaZvw)}, werkgevers-Zvw {euro(declaration.employerZvw - proposal.employerZvw)}, werknemersverzekeringen {euro(declaration.employeeInsurance - proposal.employeeInsurance)}. Verklaar verschillen, bijvoorbeeld door correcties.</p>
       <div className="flex flex-wrap gap-2"><button className="primary-button" disabled={!selectedSalaries.length} onClick={() => onProcess(declaration)}>{declaration.processed ? "Boekingen opnieuw aansluiten" : "Verwerk salarissen en werkgeverslasten"}</button><button className="secondary-button" onClick={() => onPdf("Loonheffingen", monthLabel(month), payrollSections(declaration, admin.salaries ?? []))}>Download aangifteoverzicht PDF</button></div>
       {!selectedSalaries.length && <p className="text-sm text-[var(--muted)]">Voeg voor de kostenverwerking eerst de bijbehorende salarisregels toe onder Salarissen. Betalingen kun je alvast vastleggen.</p>}
       <p className="text-sm">Kostenverwerking: {declaration.processed ? "verwerkt" : "nog niet verwerkt"}. Correcties van eerdere tijdvakken worden als aangiftesaldo vastgelegd; corrigeer de oorspronkelijke salaris- of kostenboeking afzonderlijk.</p>
